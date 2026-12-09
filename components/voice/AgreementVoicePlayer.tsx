@@ -119,6 +119,7 @@ export function AgreementVoicePlayer({
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const osVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const prewarmedBlobUrlsRef = useRef<Map<string, string>>(new Map());
 
   const stopAllPlayback = () => {
     if (audioRef.current) {
@@ -170,9 +171,23 @@ export function AgreementVoicePlayer({
         if (data.languages) setLanguages(data.languages);
         setVoiceData(data);
 
-        // Background pre-warm MP3 stream if ElevenLabs is active so click starts talking in <100ms
+        // Background pre-warm MP3 stream into an instant Blob URL so click starts talking in <50ms
         if (data.mode === "elevenlabs" && data.streamUrl) {
-          void fetch(data.streamUrl).catch(() => {});
+          const url = data.streamUrl;
+          if (!prewarmedBlobUrlsRef.current.has(url)) {
+            void fetch(url)
+              .then(async (r) => {
+                if (!r.ok) return;
+                const blob = await r.blob();
+                if (!cancelled && blob.size > 0) {
+                  prewarmedBlobUrlsRef.current.set(
+                    url,
+                    URL.createObjectURL(blob)
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
       })
       .catch(() => {});
@@ -188,7 +203,8 @@ export function AgreementVoicePlayer({
     setAudioFailed(false);
     setError(null);
 
-    const audio = new Audio(streamUrl);
+    const cachedBlobUrl = prewarmedBlobUrlsRef.current.get(streamUrl);
+    const audio = new Audio(cachedBlobUrl || streamUrl);
     audio.preload = "auto";
     audioRef.current = audio;
 
@@ -203,9 +219,27 @@ export function AgreementVoicePlayer({
       setLoading(false);
       setIsPlayingElevenLabs(false);
       setAudioFailed(true);
-      setError(
-        "ElevenLabs audio stream could not be loaded. Check server API key/voice ID or click Retry."
-      );
+      if (cachedBlobUrl) {
+        prewarmedBlobUrlsRef.current.delete(streamUrl);
+      }
+      // Probe exact server JSON error message instead of showing a blind generic message
+      void fetch(streamUrl)
+        .then(async (r) => {
+          if (!r.ok) {
+            const errJson = await r.json().catch(() => null);
+            setError(
+              errJson?.error ||
+                `ElevenLabs audio stream failed (HTTP ${r.status}).`
+            );
+          } else {
+            setError("Audio playback error in browser.");
+          }
+        })
+        .catch(() => {
+          setError(
+            "ElevenLabs audio stream could not be loaded. Check server API key/voice ID or click Retry."
+          );
+        });
     };
 
     // Calling play() synchronously inside the click handler removes autoplay delay & mobile blocks

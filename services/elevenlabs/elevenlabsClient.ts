@@ -240,34 +240,54 @@ export async function streamElevenLabsAudio(params: {
   const modelId = resolveModelForLanguage(cfg.modelId, params.language);
 
   try {
-    const response = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=3`,
-      {
+    const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_22050_32`;
+
+    const buildBody = (includeSettings: boolean) =>
+      JSON.stringify(
+        includeSettings
+          ? {
+              text: params.scriptText,
+              model_id: modelId,
+              voice_settings: {
+                stability: 0.5,
+                similarity_boost: 0.75,
+              },
+            }
+          : {
+              text: params.scriptText,
+              model_id: modelId,
+            }
+      );
+
+    let response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "xi-api-key": cfg.apiKey,
+        "Content-Type": "application/json",
+        Accept: "audio/mpeg",
+      },
+      body: buildBody(true),
+    });
+
+    // If a specific voice/model rejects voice_settings, retry cleanly with minimal payload
+    if (response.status === 400 || response.status === 422) {
+      response = await fetch(endpoint, {
         method: "POST",
         headers: {
           "xi-api-key": cfg.apiKey,
           "Content-Type": "application/json",
           Accept: "audio/mpeg",
         },
-        body: JSON.stringify({
-          text: params.scriptText,
-          model_id: modelId,
-          voice_settings: {
-            stability: 0.5,
-            similarity_boost: 0.75,
-            style: 0.0,
-            use_speaker_boost: true,
-          },
-        }),
-      }
-    );
+        body: buildBody(false),
+      });
+    }
 
     if (!response.ok || !response.body) {
       const errText = await response.text().catch(() => "");
       return {
         ok: false,
         status: response.status || 502,
-        errorReason: `ElevenLabs API returned HTTP ${response.status}${errText ? `: ${errText.slice(0, 120)}` : ""}.`,
+        errorReason: `ElevenLabs API returned HTTP ${response.status}${errText ? `: ${errText.slice(0, 220)}` : ""}.`,
       };
     }
 
