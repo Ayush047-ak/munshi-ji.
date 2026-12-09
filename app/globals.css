@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #faf6ee;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3ede0;
+  --text-charcoal: #1f2937;
+  --text-muted: #525d6d;
+  --text-black: #111111;
+  --brand-navy: #0f2c59;
+  --brand-navy-hover: #0a2042;
+  --brand-green: #1e7a46;
+  --brand-green-soft: #eaf5ee;
+  --border-warm: #e4dccb;
+}
+
+body {
+  background-color: var(--bg-cream);
+  color: var(--text-charcoal);
+  font-family:
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Noto Sans Devanagari",
+    "Nirmala UI",
+    sans-serif;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
