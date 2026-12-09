@@ -95,8 +95,11 @@ export function calculateRepaymentSchedule(
       paymentReference: null,
       receiptNote: null,
       status: "upcoming",
+      verificationStatus: "upcoming",
       recordedBy: null,
       recordedAt: null,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
     });
   }
 

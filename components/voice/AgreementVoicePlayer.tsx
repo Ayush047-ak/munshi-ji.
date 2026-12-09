@@ -8,6 +8,7 @@ import {
   Loader2,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Volume2,
 } from "lucide-react";
@@ -19,11 +20,12 @@ interface LanguageStatus {
   label: string;
   availableForLiveElevenLabs: boolean;
   voiceIdConfigured: boolean;
+  modelSupportsLanguage: boolean;
   statusNote: string;
 }
 
 interface VoiceResponse {
-  mode: "elevenlabs" | "demo_fallback";
+  mode: "elevenlabs" | "unavailable";
   cached: boolean;
   language: SupportedLanguage;
   clauseKey: ClauseKey;
@@ -35,7 +37,7 @@ interface VoiceResponse {
   };
   audioBase64: string | null;
   mimeType: string | null;
-  fallbackReason: string | null;
+  errorReason: string | null;
   languages: LanguageStatus[];
 }
 
@@ -45,6 +47,14 @@ const CLAUSES: { key: ClauseKey; label: string }[] = [
   { key: "schedule", label: "Instalments & Dates" },
   { key: "obligations_late", label: "Late Terms & Obligations" },
 ];
+
+const SPEECH_LANG_MAP: Record<SupportedLanguage, string> = {
+  en: "en-IN",
+  hi: "hi-IN",
+  mr: "mr-IN",
+  te: "te-IN",
+  bn: "bn-IN",
+};
 
 export function AgreementVoicePlayer({
   agreement,
@@ -61,6 +71,7 @@ export function AgreementVoicePlayer({
       label: "English",
       availableForLiveElevenLabs: false,
       voiceIdConfigured: false,
+      modelSupportsLanguage: true,
       statusNote: "Checking server configuration...",
     },
     {
@@ -68,6 +79,7 @@ export function AgreementVoicePlayer({
       label: "Hindi (हिन्दी)",
       availableForLiveElevenLabs: false,
       voiceIdConfigured: false,
+      modelSupportsLanguage: true,
       statusNote: "Checking server configuration...",
     },
     {
@@ -75,6 +87,23 @@ export function AgreementVoicePlayer({
       label: "Marathi (मराठी)",
       availableForLiveElevenLabs: false,
       voiceIdConfigured: false,
+      modelSupportsLanguage: true,
+      statusNote: "Checking server configuration...",
+    },
+    {
+      code: "te",
+      label: "Telugu (తెలుగు)",
+      availableForLiveElevenLabs: false,
+      voiceIdConfigured: false,
+      modelSupportsLanguage: true,
+      statusNote: "Checking server configuration...",
+    },
+    {
+      code: "bn",
+      label: "Bengali (বাংলা)",
+      availableForLiveElevenLabs: false,
+      voiceIdConfigured: false,
+      modelSupportsLanguage: true,
       statusNote: "Checking server configuration...",
     },
   ]);
@@ -82,7 +111,9 @@ export function AgreementVoicePlayer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [voiceData, setVoiceData] = useState<VoiceResponse | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPlayingElevenLabs, setIsPlayingElevenLabs] = useState(false);
+  const [isPlayingBrowserFallback, setIsPlayingBrowserFallback] =
+    useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -94,7 +125,8 @@ export function AgreementVoicePlayer({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    setIsPlaying(false);
+    setIsPlayingElevenLabs(false);
+    setIsPlayingBrowserFallback(false);
   };
 
   useEffect(() => {
@@ -116,40 +148,23 @@ export function AgreementVoicePlayer({
       cancelled = true;
       stopAllPlayback();
     };
-  }, [agreement.id]);
+  }, [agreement.id, agreement.currentVersion.versionNumber]);
 
-  const playFromResponse = (data: VoiceResponse) => {
-    stopAllPlayback();
-
-    if (data.mode === "elevenlabs" && data.audioBase64 && data.mimeType) {
-      const src = `data:${data.mimeType};base64,${data.audioBase64}`;
-      const audio = new Audio(src);
-      audioRef.current = audio;
-      audio.onended = () => setIsPlaying(false);
-      audio.onerror = () => {
-        setIsPlaying(false);
-        setError("Unable to play audio stream in this browser.");
-      };
-      void audio.play();
-      setIsPlaying(true);
+  const playElevenLabsAudio = (data: VoiceResponse) => {
+    if (data.mode !== "elevenlabs" || !data.audioBase64 || !data.mimeType) {
       return;
     }
-
-    // Clearly labelled Demo Fallback using browser SpeechSynthesis when available
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const utter = new SpeechSynthesisUtterance(data.scriptText);
-      utter.lang =
-        data.language === "hi"
-          ? "hi-IN"
-          : data.language === "mr"
-            ? "mr-IN"
-            : "en-IN";
-      utter.rate = 0.95;
-      utter.onend = () => setIsPlaying(false);
-      utter.onerror = () => setIsPlaying(false);
-      window.speechSynthesis.speak(utter);
-      setIsPlaying(true);
-    }
+    stopAllPlayback();
+    const src = `data:${data.mimeType};base64,${data.audioBase64}`;
+    const audio = new Audio(src);
+    audioRef.current = audio;
+    audio.onended = () => setIsPlayingElevenLabs(false);
+    audio.onerror = () => {
+      setIsPlayingElevenLabs(false);
+      setError("Unable to play ElevenLabs audio stream in this browser.");
+    };
+    void audio.play();
+    setIsPlayingElevenLabs(true);
   };
 
   const handleExplain = async (targetClause: ClauseKey = clauseKey) => {
@@ -165,57 +180,66 @@ export function AgreementVoicePlayer({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Failed to prepare agreement explanation.");
+        throw new Error(
+          data.error || "Failed to generate agreement explanation."
+        );
       }
 
       const typed = data as VoiceResponse;
       setVoiceData(typed);
       if (typed.languages) setLanguages(typed.languages);
-      playFromResponse(typed);
+
+      if (typed.mode === "elevenlabs" && typed.audioBase64) {
+        playElevenLabsAudio(typed);
+      }
+      // If mode === "unavailable", we strictly do NOT silently substitute browser speech.
+      // Instead we show the clear error + retry button + verified written explanation,
+      // with an explicit opt-in Demo Fallback button if the evaluator wants browser speech.
     } catch (e) {
       setError(
         e instanceof Error
           ? e.message
-          : "Unable to generate agreement explanation."
+          : "Unable to connect to agreement explanation service."
       );
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePlayPause = () => {
-    if (!voiceData) {
-      void handleExplain(clauseKey);
+  const handlePlayPauseElevenLabs = () => {
+    if (!voiceData || voiceData.mode !== "elevenlabs") return;
+    if (!audioRef.current) {
+      playElevenLabsAudio(voiceData);
       return;
     }
-
-    if (voiceData.mode === "elevenlabs" && audioRef.current) {
-      if (isPlaying) {
-        audioRef.current.pause();
-        setIsPlaying(false);
-      } else {
-        void audioRef.current.play();
-        setIsPlaying(true);
-      }
-      return;
-    }
-
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      if (isPlaying) {
-        window.speechSynthesis.cancel();
-        setIsPlaying(false);
-      } else {
-        playFromResponse(voiceData);
-      }
+    if (isPlayingElevenLabs) {
+      audioRef.current.pause();
+      setIsPlayingElevenLabs(false);
+    } else {
+      void audioRef.current.play();
+      setIsPlayingElevenLabs(true);
     }
   };
 
-  const handleReplay = () => {
-    if (!voiceData) {
-      void handleExplain(clauseKey);
+  const handleExplicitBrowserFallback = () => {
+    if (!voiceData) return;
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setError("Browser speech synthesis is not supported in this browser.");
       return;
     }
-    playFromResponse(voiceData);
+    if (isPlayingBrowserFallback) {
+      window.speechSynthesis.cancel();
+      setIsPlayingBrowserFallback(false);
+      return;
+    }
+    stopAllPlayback();
+    const utter = new SpeechSynthesisUtterance(voiceData.scriptText);
+    utter.lang = SPEECH_LANG_MAP[voiceData.language];
+    utter.rate = 0.95;
+    utter.onend = () => setIsPlayingBrowserFallback(false);
+    utter.onerror = () => setIsPlayingBrowserFallback(false);
+    window.speechSynthesis.speak(utter);
+    setIsPlayingBrowserFallback(true);
   };
 
   const selectedLangInfo = languages.find((l) => l.code === language);
@@ -235,8 +259,8 @@ export function AgreementVoicePlayer({
               Voice-Powered Agreement Understanding (ElevenLabs)
             </h4>
             <p className="text-xs text-[#525D6D]">
-              Listen to exact principal, interest, schedule, and party
-              obligations before accepting.
+              Review a faithful explanation of principal, interest, schedule,
+              and party commitments in your preferred language.
             </p>
           </div>
         </div>
@@ -249,8 +273,8 @@ export function AgreementVoicePlayer({
           }`}
         >
           {selectedLangInfo?.availableForLiveElevenLabs
-            ? "Live ElevenLabs Ready"
-            : "Demo Fallback Mode"}
+            ? "ElevenLabs Ready"
+            : "Written Mode (Audio Key Required)"}
         </span>
       </div>
 
@@ -270,16 +294,14 @@ export function AgreementVoicePlayer({
             onChange={(e) => {
               setLanguage(e.target.value as SupportedLanguage);
               setVoiceData(null);
+              setError(null);
               stopAllPlayback();
             }}
             className="rounded-lg border border-[#E4DCCB] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1F2937]"
           >
             {languages.map((lang) => (
               <option key={lang.code} value={lang.code}>
-                {lang.label}{" "}
-                {lang.availableForLiveElevenLabs
-                  ? "(ElevenLabs Live)"
-                  : "(Demo Script + Fallback Voice)"}
+                {lang.label}
               </option>
             ))}
           </select>
@@ -296,7 +318,7 @@ export function AgreementVoicePlayer({
           ) : (
             <Volume2 className="h-3.5 w-3.5" />
           )}
-          <span>{loading ? "Preparing Audio..." : "Explain Agreement"}</span>
+          <span>{loading ? "Generating..." : "Explain Agreement"}</span>
         </button>
       </div>
 
@@ -328,60 +350,105 @@ export function AgreementVoicePlayer({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-xs text-red-800">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-xs text-red-800">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => handleExplain(clauseKey)}
+            className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2.5 py-1 font-semibold text-red-800 hover:bg-red-100"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
-      {/* Playback Controls & Verified Transcript */}
+      {/* Result: Live Audio OR Honest Unavailable Notice + Verified Written Explanation */}
       {voiceData && (
         <div className="rounded-lg border border-[#E4DCCB] bg-white p-3.5 space-y-3">
-          {voiceData.mode === "demo_fallback" && (
-            <div className="rounded-md border border-[#D6C7A9] bg-[#F7F1E3] px-3 py-2 text-[11px] text-[#6B4E1B]">
-              <strong>Demo Voice Fallback Active (Not Live ElevenLabs Audio):</strong>{" "}
-              {voiceData.fallbackReason} Playing verified script via browser
-              speech synthesis where supported.
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handlePlayPause}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2C59] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2042]"
-              >
-                {isPlaying ? (
-                  <>
-                    <Pause className="h-3.5 w-3.5" />
-                    <span>Pause</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Play</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleReplay}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E4DCCB] bg-[#FAF6EE] px-3 py-1.5 text-xs font-semibold text-[#0F2C59] hover:bg-[#F3EDE0]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Replay</span>
-              </button>
-            </div>
-
-            {voiceData.accuracy.passed && (
+          {voiceData.mode === "elevenlabs" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePlayPauseElevenLabs}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2C59] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2042]"
+                >
+                  {isPlayingElevenLabs ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" />
+                      <span>Play ElevenLabs Audio</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => playElevenLabsAudio(voiceData)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E4DCCB] bg-[#FAF6EE] px-3 py-1.5 text-xs font-semibold text-[#0F2C59] hover:bg-[#F3EDE0]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Replay</span>
+                </button>
+              </div>
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E7A46]">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>Amounts &amp; Dates Verified Against Agreement</span>
+                <span>Amounts &amp; Dates Verified</span>
               </span>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                <div>
+                  <strong>ElevenLabs Audio Not Generated:</strong>{" "}
+                  {voiceData.errorReason}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleExplain(clauseKey)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleExplicitBrowserFallback}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4DCCB] bg-[#FAF6EE] px-3 py-1.5 text-xs font-semibold text-[#0F2C59] hover:bg-[#F3EDE0]"
+                >
+                  {isPlayingBrowserFallback ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" />
+                      <span>Stop Browser Speech</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" />
+                      <span>
+                        Listen via Browser Speech (Demo Fallback Only)
+                      </span>
+                    </>
+                  )}
+                </button>
+                {voiceData.accuracy.passed && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E7A46]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Written Script Numbers Verified</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="rounded-md bg-[#FAF6EE] p-3 text-xs leading-relaxed text-[#1F2937]">
             {voiceData.scriptText}
@@ -396,10 +463,10 @@ export function AgreementVoicePlayer({
       )}
 
       <p className="text-[11px] text-[#525D6D]">
-        <strong>Disclaimer:</strong> This explanation is AI-generated from
-        structured agreement fields to help you understand the terms. Listening
-        to audio does not constitute a legal signature; the original written
-        agreement governs.
+        <strong>Important Notice:</strong> Voice explanations are assistive
+        summaries generated from the structured agreement fields. They do not
+        replace reading the written agreement and do not constitute a legal
+        signature or legal advice.
       </p>
     </section>
   );

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getSessionUserIdFromRequest } from "@/lib/auth/session";
 import {
   getValidPersonaId,
+  pushNotification,
   readDatabase,
   writeDatabase,
 } from "@/lib/store/munshiStore";
@@ -11,10 +13,7 @@ export async function POST(
 ) {
   const { id } = await context.params;
   const db = readDatabase();
-  const activeId = getValidPersonaId(
-    db,
-    req.cookies.get("munshi_persona")?.value
-  );
+  const activeId = getValidPersonaId(db, getSessionUserIdFromRequest(req));
   const actor = db.personas.find((p) => p.id === activeId)!;
   const agreement = db.privateAgreements.find((a) => a.id === id);
 
@@ -51,8 +50,28 @@ export async function POST(
     );
   }
 
+  const otherPartyId =
+    activeId === agreement.borrowerId
+      ? agreement.lenderOrSponsorId
+      : agreement.borrowerId;
+
   if (ver.lenderOrSponsorAcceptedAt && ver.borrowerAcceptedAt) {
     agreement.status = "active";
+    pushNotification(db, {
+      userId: otherPartyId,
+      type: "agreement_accepted",
+      title: "Agreement Now Active",
+      body: `${actor.fullName} accepted v${ver.versionNumber} of "${agreement.title}". Both parties have accepted.`,
+      linkHref: `/private-lending?agreementId=${agreement.id}`,
+    });
+  } else {
+    pushNotification(db, {
+      userId: otherPartyId,
+      type: "agreement_invite",
+      title: "Your Acceptance Needed",
+      body: `${actor.fullName} accepted v${ver.versionNumber} of "${agreement.title}". Review and accept your side.`,
+      linkHref: `/private-lending?agreementId=${agreement.id}`,
+    });
   }
 
   db.auditLogs.push({

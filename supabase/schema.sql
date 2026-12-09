@@ -172,3 +172,16 @@ alter table public.repayments enable row level security;
 alter table public.credit_kundali enable row level security;
 alter table public.audit_logs enable row level security;
 alter table public.disputes enable row level security;
+
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.users(id) on delete cascade,
+  type text not null,
+  title text not null,
+  body text not null,
+  link_href text not null,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+alter table public.notifications enable row level security;

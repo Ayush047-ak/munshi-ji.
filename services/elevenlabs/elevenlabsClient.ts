@@ -13,17 +13,21 @@ export interface LanguageSupportStatus {
   label: string;
   availableForLiveElevenLabs: boolean;
   voiceIdConfigured: boolean;
+  modelSupportsLanguage: boolean;
   statusNote: string;
 }
 
+const MULTILINGUAL_V2_SUPPORTED = new Set<SupportedLanguage>(["en", "hi"]);
+
 export function getElevenLabsConfig() {
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim() || "";
-  const modelId =
-    process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_multilingual_v2";
+  const modelId = process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_v3";
   const voices: Record<SupportedLanguage, string> = {
     en: process.env.ELEVENLABS_VOICE_EN?.trim() || "",
     hi: process.env.ELEVENLABS_VOICE_HI?.trim() || "",
     mr: process.env.ELEVENLABS_VOICE_MR?.trim() || "",
+    te: process.env.ELEVENLABS_VOICE_TE?.trim() || "",
+    bn: process.env.ELEVENLABS_VOICE_BN?.trim() || "",
   };
 
   return {
@@ -34,9 +38,20 @@ export function getElevenLabsConfig() {
   };
 }
 
+function doesModelSupportLanguage(
+  modelId: string,
+  lang: SupportedLanguage
+): boolean {
+  if (modelId === "eleven_multilingual_v2" || modelId === "eleven_flash_v2_5") {
+    return MULTILINGUAL_V2_SUPPORTED.has(lang);
+  }
+  // eleven_v3 (and newer multi-language models) supports en, hi, mr, te, bn
+  return true;
+}
+
 /**
- * Only marks a language as live-available when both ELEVENLABS_API_KEY and a
- * tested voice ID for that language are configured in server env vars.
+ * Reports exact server readiness for all 5 required languages without pretending
+ * an unconfigured or unsupported language is live.
  */
 export function getSupportedLanguageStatuses(): LanguageSupportStatus[] {
   const cfg = getElevenLabsConfig();
@@ -45,21 +60,31 @@ export function getSupportedLanguageStatuses(): LanguageSupportStatus[] {
     { code: "en", label: "English" },
     { code: "hi", label: "Hindi (हिन्दी)" },
     { code: "mr", label: "Marathi (मराठी)" },
+    { code: "te", label: "Telugu (తెలుగు)" },
+    { code: "bn", label: "Bengali (বাংলা)" },
   ];
 
   return defs.map((d) => {
     const voiceConfigured = Boolean(cfg.voices[d.code]);
-    const liveReady = cfg.hasApiKey && voiceConfigured;
+    const modelOk = doesModelSupportLanguage(cfg.modelId, d.code);
+    const liveReady = cfg.hasApiKey && voiceConfigured && modelOk;
+
+    let statusNote = `ELEVENLABS_API_KEY not configured on server (written explanation available)`;
+    if (cfg.hasApiKey && !modelOk) {
+      statusNote = `Configured model "${cfg.modelId}" does not support ${d.label}; set ELEVENLABS_MODEL_ID=eleven_v3.`;
+    } else if (cfg.hasApiKey && !voiceConfigured) {
+      statusNote = `ELEVENLABS_VOICE_${d.code.toUpperCase()} not configured on server.`;
+    } else if (liveReady) {
+      statusNote = `ElevenLabs Live (${cfg.modelId})`;
+    }
+
     return {
       code: d.code,
       label: d.label,
       availableForLiveElevenLabs: liveReady,
       voiceIdConfigured: voiceConfigured,
-      statusNote: liveReady
-        ? "Live ElevenLabs Voice Ready"
-        : cfg.hasApiKey
-          ? "Voice ID not configured/verified yet — Demo Fallback active"
-          : "Demo Fallback (ELEVENLABS_API_KEY not configured)",
+      modelSupportsLanguage: modelOk,
+      statusNote,
     };
   });
 }
@@ -77,40 +102,50 @@ function getCacheFilePath(
   );
 }
 
-export async function synthesizeWithElevenLabsOrFallback(params: {
+export async function synthesizeWithElevenLabsOrReportUnavailable(params: {
   agreementId: string;
   versionNumber: number;
   language: SupportedLanguage;
   clauseKey: ClauseKey;
   scriptText: string;
 }): Promise<{
-  mode: "elevenlabs" | "demo_fallback";
+  mode: "elevenlabs" | "unavailable";
   cached: boolean;
   audioBase64: string | null;
   mimeType: string | null;
-  fallbackReason: string | null;
+  errorReason: string | null;
 }> {
   const cfg = getElevenLabsConfig();
   const voiceId = cfg.voices[params.language];
 
   if (!cfg.hasApiKey) {
     return {
-      mode: "demo_fallback",
+      mode: "unavailable",
       cached: false,
       audioBase64: null,
       mimeType: null,
-      fallbackReason:
-        "ELEVENLABS_API_KEY is not configured in server environment variables.",
+      errorReason:
+        "ELEVENLABS_API_KEY is not configured in server environment variables. Review the verified written explanation below.",
+    };
+  }
+
+  if (!doesModelSupportLanguage(cfg.modelId, params.language)) {
+    return {
+      mode: "unavailable",
+      cached: false,
+      audioBase64: null,
+      mimeType: null,
+      errorReason: `Model "${cfg.modelId}" does not support language "${params.language}". Use ELEVENLABS_MODEL_ID=eleven_v3 for Hindi, Marathi, Telugu, and Bengali.`,
     };
   }
 
   if (!voiceId) {
     return {
-      mode: "demo_fallback",
+      mode: "unavailable",
       cached: false,
       audioBase64: null,
       mimeType: null,
-      fallbackReason: `No verified ElevenLabs voice ID configured for language "${params.language}".`,
+      errorReason: `No ElevenLabs voice ID configured for ELEVENLABS_VOICE_${params.language.toUpperCase()}.`,
     };
   }
 
@@ -128,7 +163,7 @@ export async function synthesizeWithElevenLabsOrFallback(params: {
       cached: true,
       audioBase64: cachedBuf.toString("base64"),
       mimeType: "audio/mpeg",
-      fallbackReason: null,
+      errorReason: null,
     };
   }
 
@@ -155,11 +190,11 @@ export async function synthesizeWithElevenLabsOrFallback(params: {
 
     if (!response.ok) {
       return {
-        mode: "demo_fallback",
+        mode: "unavailable",
         cached: false,
         audioBase64: null,
         mimeType: null,
-        fallbackReason: `ElevenLabs API returned HTTP ${response.status}. Falling back cleanly to demo voice mode.`,
+        errorReason: `ElevenLabs API returned HTTP ${response.status}. Audio was not generated; please review the written explanation and retry.`,
       };
     }
 
@@ -176,16 +211,16 @@ export async function synthesizeWithElevenLabsOrFallback(params: {
       cached: false,
       audioBase64: buffer.toString("base64"),
       mimeType: "audio/mpeg",
-      fallbackReason: null,
+      errorReason: null,
     };
   } catch {
     return {
-      mode: "demo_fallback",
+      mode: "unavailable",
       cached: false,
       audioBase64: null,
       mimeType: null,
-      fallbackReason:
-        "Network or ElevenLabs service error encountered. Demo fallback activated.",
+      errorReason:
+        "Network error reaching ElevenLabs API. Audio was not generated; review the written explanation or retry.",
     };
   }
 }

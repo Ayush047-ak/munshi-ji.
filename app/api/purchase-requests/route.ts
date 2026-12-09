@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { getSessionUserIdFromRequest } from "@/lib/auth/session";
+import {
+  BORROWER_COMMITMENT_CLAUSE,
+  LENDER_NO_HARASSMENT_CLAUSE,
+} from "@/lib/store/demoSeed";
 import {
   getValidPersonaId,
+  pushNotification,
   readDatabase,
   writeDatabase,
 } from "@/lib/store/munshiStore";
@@ -43,13 +49,9 @@ export async function POST(req: NextRequest) {
     }
 
     const db = readDatabase();
-    const activeId = getValidPersonaId(
-      db,
-      req.cookies.get("munshi_persona")?.value
-    );
+    const activeId = getValidPersonaId(db, getSessionUserIdFromRequest(req));
     const activePersona = db.personas.find((p) => p.id === activeId)!;
     const now = new Date().toISOString();
-
     const data = parsed.data;
 
     if (data.action === "create") {
@@ -81,6 +83,13 @@ export async function POST(req: NextRequest) {
       };
 
       db.purchaseRequests.unshift(newReq);
+      pushNotification(db, {
+        userId: sponsor.id,
+        type: "purchase_request",
+        title: "New Purchase Sponsorship Request",
+        body: `${activePersona.fullName} requested sponsorship for ${newReq.itemName} (₹${newReq.amountInr.toLocaleString("en-IN")}).`,
+        linkHref: "/purchase-assistance",
+      });
       db.auditLogs.push({
         id: `audit-${Date.now()}`,
         actorName: activePersona.fullName,
@@ -106,7 +115,7 @@ export async function POST(req: NextRequest) {
     if (target.sponsorId !== activeId) {
       return NextResponse.json(
         {
-          error: `Only the designated sponsor (${target.sponsorName}) can perform this action. Switch persona to ${target.sponsorName} to review.`,
+          error: `Only the designated sponsor (${target.sponsorName}) can perform this action.`,
         },
         { status: 403 }
       );
@@ -120,6 +129,13 @@ export async function POST(req: NextRequest) {
         );
       }
       target.status = "rejected";
+      pushNotification(db, {
+        userId: target.requesterId,
+        type: "purchase_request",
+        title: "Purchase Request Declined",
+        body: `${activePersona.fullName} declined the purchase request for ${target.itemName}.`,
+        linkHref: "/purchase-assistance",
+      });
       db.auditLogs.push({
         id: `audit-${Date.now()}`,
         actorName: activePersona.fullName,
@@ -140,55 +156,25 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      target.status = "accepted";
-      db.auditLogs.push({
-        id: `audit-${Date.now()}`,
-        actorName: activePersona.fullName,
-        entityType: "purchase_request",
-        entityId: target.id,
-        action: "sponsor_accepted",
-        summary: `Sponsor ${activePersona.fullName} accepted purchase request for ${target.itemName}.`,
-        createdAt: now,
+
+      // Prepare the Purchase Sponsorship Agreement for independent review & dual acceptance
+      const schedule = calculateRepaymentSchedule({
+        principalInr: target.amountInr,
+        interestRatePct: 0,
+        interestType: "simple",
+        durationMonths: target.proposedTenureMonths,
+        repaymentFrequency: "monthly",
       });
-      writeDatabase(db);
-      return NextResponse.json({ purchaseRequest: target });
-    }
 
-    // confirm_simulated_purchase
-    if (target.status !== "accepted") {
-      return NextResponse.json(
-        {
-          error:
-            "Sponsor must accept the request before confirming the simulated purchase.",
-        },
-        { status: 400 }
+      const sponsorUser = db.personas.find((p) => p.id === target.sponsorId);
+      const requesterUser = db.personas.find(
+        (p) => p.id === target.requesterId
       );
-    }
 
-    const schedule = calculateRepaymentSchedule({
-      principalInr: target.amountInr,
-      interestRatePct: 0,
-      interestType: "simple",
-      durationMonths: target.proposedTenureMonths,
-      repaymentFrequency: "monthly",
-    });
+      const agreementId = `agr-pr-${Date.now()}`;
+      const versionId = `ver-${Date.now()}`;
 
-    const agreementId = `agr-pr-${Date.now()}`;
-    const versionId = `ver-${Date.now()}`;
-
-    const newAgreement = {
-      id: agreementId,
-      title: `Purchase Reimbursement: ${target.itemName}`,
-      agreementType: "purchase_reimbursement" as const,
-      lenderOrSponsorId: target.sponsorId,
-      lenderOrSponsorName: target.sponsorName,
-      borrowerId: target.requesterId,
-      borrowerName: target.requesterName,
-      purchaseRequestId: target.id,
-      status: "pending_acceptance" as const,
-      provenance: "simulated" as const,
-      createdAt: now,
-      currentVersion: {
+      const versionObj = {
         id: versionId,
         agreementId,
         versionNumber: 1,
@@ -199,43 +185,128 @@ export async function POST(req: NextRequest) {
         repaymentFrequency: "monthly" as const,
         installmentAmountInr: schedule.installmentAmountInr,
         totalRepayableInr: schedule.totalRepayableInr,
+        lawfulChargesNote: "No additional sponsor charges specified.",
+        paymentArrangement:
+          "Sponsor independently purchases item with their own authorised payment method; borrower reimburses sponsor directly via UPI/bank transfer.",
         lateFeeTerms:
-          "No late-payment fee specified. Notify sponsor 3 days ahead if delayed.",
-        borrowerObligations: `${target.requesterName} agrees to reimburse ₹${schedule.installmentAmountInr.toLocaleString("en-IN")} monthly for ${target.proposedTenureMonths} months via UPI/bank transfer.`,
-        lenderOrSponsorObligations: `${target.sponsorName} independently completed the purchase using their own payment method (simulated in MVP) and remains responsible to their own card issuer.`,
+          "No late-payment fee specified. Borrower must notify sponsor at least 3 days ahead if delayed.",
+        defaultProvisions:
+          "Parties resolve payment timing through the Munshi Ji grievance log first before pursuing lawful remedies.",
+        borrowerObligations: `${BORROWER_COMMITMENT_CLAUSE} Planned reimbursement: ₹${schedule.installmentAmountInr.toLocaleString("en-IN")} monthly for ${target.proposedTenureMonths} months.`,
+        lenderOrSponsorObligations: `${LENDER_NO_HARASSMENT_CLAUSE} ${target.sponsorName} independently completes the purchase using their own authorised payment method and remains responsible to their card issuer.`,
         otherMaterialTerms:
-          "Private reimbursement arrangement does not transfer cardholder liability and does not automatically impact official CIBIL scores.",
-        lenderOrSponsorAcceptedAt: now,
+          "Private purchase sponsorship reimbursement arrangement. Does not transfer cardholder liability and does not automatically impact official CIBIL scores.",
+        calculationAssumptions: `0% interest reimbursement of ₹${target.amountInr.toLocaleString("en-IN")} split over ${target.proposedTenureMonths} monthly instalments (~₹${schedule.installmentAmountInr.toLocaleString("en-IN")}/mo).`,
+        lenderOrSponsorAcceptedAt: null,
         borrowerAcceptedAt: null,
         createdAt: now,
-      },
-      repayments: schedule.installments.map((inst, idx) => ({
-        ...inst,
-        id: `rep-${Date.now()}-${idx + 1}`,
-        agreementId,
-      })),
-    };
+      };
+
+      const newAgreement = {
+        id: agreementId,
+        title: `Purchase Sponsorship: ${target.itemName}`,
+        agreementType: "purchase_reimbursement" as const,
+        lenderOrSponsorId: target.sponsorId,
+        lenderOrSponsorName: target.sponsorName,
+        lenderOrSponsorContact: sponsorUser?.email ?? "",
+        borrowerId: target.requesterId,
+        borrowerName: target.requesterName,
+        borrowerContact: requesterUser?.email ?? "",
+        purchaseRequestId: target.id,
+        outsideAgreedConfirmed: true,
+        status: "pending_acceptance" as const,
+        provenance: "user_entered" as const,
+        createdAt: now,
+        currentVersion: versionObj,
+        versionHistory: [versionObj],
+        repayments: schedule.installments.map((inst, idx) => ({
+          ...inst,
+          id: `rep-${Date.now()}-${idx + 1}`,
+          agreementId,
+          verificationStatus: "upcoming" as const,
+          acknowledgedBy: null,
+          acknowledgedAt: null,
+        })),
+      };
+
+      target.status = "accepted";
+      target.agreementId = agreementId;
+      db.privateAgreements.unshift(newAgreement);
+
+      pushNotification(db, {
+        userId: target.requesterId,
+        type: "agreement_invite",
+        title: "Purchase Sponsorship Accepted — Agreement Ready",
+        body: `${activePersona.fullName} approved your request for ${target.itemName}. Review and independently accept the reimbursement agreement.`,
+        linkHref: `/private-lending?agreementId=${agreementId}`,
+      });
+
+      db.auditLogs.push({
+        id: `audit-${Date.now()}`,
+        actorName: activePersona.fullName,
+        entityType: "purchase_request",
+        entityId: target.id,
+        action: "sponsor_accepted_agreement_prepared",
+        summary: `Sponsor ${activePersona.fullName} accepted request and generated reimbursement agreement ${agreementId} for dual review.`,
+        createdAt: now,
+      });
+      writeDatabase(db);
+      return NextResponse.json({
+        purchaseRequest: target,
+        agreement: newAgreement,
+      });
+    }
+
+    // confirm_simulated_purchase: Sponsor records that they completed the independent purchase
+    if (target.status !== "accepted") {
+      return NextResponse.json(
+        {
+          error:
+            "Sponsor must accept the request before recording the purchase completion.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const linkedAgreement = db.privateAgreements.find(
+      (a) => a.id === target.agreementId
+    );
+    if (linkedAgreement && linkedAgreement.status === "pending_acceptance") {
+      return NextResponse.json(
+        {
+          error:
+            "Both parties must independently accept the reimbursement agreement before recording the purchase.",
+        },
+        { status: 400 }
+      );
+    }
 
     target.status = "simulated_purchased";
     target.simulatedPurchaseConfirmed = true;
     target.simulatedConfirmedAt = now;
-    target.agreementId = agreementId;
 
-    db.privateAgreements.unshift(newAgreement);
+    pushNotification(db, {
+      userId: target.requesterId,
+      type: "purchase_request",
+      title: "Sponsor Recorded Purchase",
+      body: `${activePersona.fullName} recorded the purchase for ${target.itemName}. Repayment tracking is now active.`,
+      linkHref: `/private-lending?agreementId=${target.agreementId}`,
+    });
+
     db.auditLogs.push({
       id: `audit-${Date.now()}`,
       actorName: activePersona.fullName,
       entityType: "purchase_request",
       entityId: target.id,
-      action: "simulated_purchase_confirmed",
-      summary: `Simulated purchase confirmed by ${activePersona.fullName}; reimbursement agreement ${agreementId} generated pending borrower acceptance.`,
+      action: "purchase_recorded",
+      summary: `Sponsor ${activePersona.fullName} recorded independent purchase completion for ${target.itemName}.`,
       createdAt: now,
     });
 
     writeDatabase(db);
     return NextResponse.json({
       purchaseRequest: target,
-      agreement: newAgreement,
+      agreement: linkedAgreement ?? null,
     });
   } catch {
     return NextResponse.json(

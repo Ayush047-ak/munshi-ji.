@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { getSessionUserIdFromRequest } from "@/lib/auth/session";
 import {
   getValidPersonaId,
   readDatabase,
@@ -9,11 +10,11 @@ import { buildAgreementScript } from "@/services/elevenlabs/scriptBuilder";
 import { validateVoiceScriptAccuracy } from "@/services/elevenlabs/accuracyValidator";
 import {
   getSupportedLanguageStatuses,
-  synthesizeWithElevenLabsOrFallback,
+  synthesizeWithElevenLabsOrReportUnavailable,
 } from "@/services/elevenlabs/elevenlabsClient";
 
 const VoiceRequestSchema = z.object({
-  language: z.enum(["en", "hi", "mr"]),
+  language: z.enum(["en", "hi", "mr", "te", "bn"]),
   clauseKey: z.enum([
     "full",
     "principal_interest",
@@ -28,10 +29,7 @@ export async function GET(
 ) {
   const { id } = await context.params;
   const db = readDatabase();
-  const activeId = getValidPersonaId(
-    db,
-    req.cookies.get("munshi_persona")?.value
-  );
+  const activeId = getValidPersonaId(db, getSessionUserIdFromRequest(req));
   const agreement = db.privateAgreements.find((a) => a.id === id);
 
   if (!agreement) {
@@ -72,10 +70,7 @@ export async function POST(
     }
 
     const db = readDatabase();
-    const activeId = getValidPersonaId(
-      db,
-      req.cookies.get("munshi_persona")?.value
-    );
+    const activeId = getValidPersonaId(db, getSessionUserIdFromRequest(req));
     const actor = db.personas.find((p) => p.id === activeId)!;
     const agreement = db.privateAgreements.find((a) => a.id === id);
 
@@ -91,7 +86,10 @@ export async function POST(
       activeId !== agreement.lenderOrSponsorId
     ) {
       return NextResponse.json(
-        { error: "You do not have permission to generate voice for this agreement." },
+        {
+          error:
+            "You do not have permission to access voice explanations for this agreement.",
+        },
         { status: 403 }
       );
     }
@@ -117,7 +115,7 @@ export async function POST(
       );
     }
 
-    const synth = await synthesizeWithElevenLabsOrFallback({
+    const synth = await synthesizeWithElevenLabsOrReportUnavailable({
       agreementId: agreement.id,
       versionNumber: agreement.currentVersion.versionNumber,
       language: parsed.data.language,
@@ -133,8 +131,8 @@ export async function POST(
       action:
         synth.mode === "elevenlabs"
           ? "elevenlabs_audio_served"
-          : "demo_fallback_served",
-      summary: `Generated ${parsed.data.language.toUpperCase()} explanation (${parsed.data.clauseKey}) in ${synth.mode} mode.`,
+          : "written_explanation_served_audio_unavailable",
+      summary: `Prepared ${parsed.data.language.toUpperCase()} explanation (${parsed.data.clauseKey}) — audio status: ${synth.mode}.`,
       createdAt: new Date().toISOString(),
     });
     writeDatabase(db);
@@ -149,12 +147,12 @@ export async function POST(
       accuracy,
       audioBase64: synth.audioBase64,
       mimeType: synth.mimeType,
-      fallbackReason: synth.fallbackReason,
+      errorReason: synth.errorReason,
       languages: getSupportedLanguageStatuses(),
     });
   } catch {
     return NextResponse.json(
-      { error: "Failed to generate voice explanation." },
+      { error: "Failed to prepare agreement voice explanation." },
       { status: 500 }
     );
   }

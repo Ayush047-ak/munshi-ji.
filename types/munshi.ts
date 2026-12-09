@@ -4,7 +4,7 @@ export type DataProvenance =
   | "simulated"
   | "verified_external";
 
-export type SupportedLanguage = "en" | "hi" | "mr";
+export type SupportedLanguage = "en" | "hi" | "mr" | "te" | "bn";
 
 export type InterestType = "simple" | "compound";
 
@@ -29,9 +29,11 @@ export type PurchaseRequestStatus =
 export interface UserPersona {
   id: string;
   fullName: string;
+  email: string;
   roleLabel: string;
   preferredLanguage: SupportedLanguage;
   creditSegment: "no_history" | "low_score" | "borrower" | "sponsor_lender";
+  isEvaluatorDemo?: boolean;
 }
 
 export interface CreditProfile {
@@ -57,9 +59,11 @@ export interface CreditProfile {
 
 export interface CreditReportFinding {
   id: string;
+  priority: 1 | 2 | 3;
   severity: "high" | "medium" | "low";
   title: string;
-  plainExplanation: string;
+  officialFact: string;
+  aiObservation: string;
   recommendedAction: string;
   isDisputeCandidate: boolean;
 }
@@ -83,6 +87,12 @@ export interface PurchaseRequest {
   createdAt: string;
 }
 
+export type RepaymentVerificationStatus =
+  | "upcoming"
+  | "self_reported"
+  | "acknowledged"
+  | "overdue";
+
 export interface RepaymentInstallment {
   id: string;
   agreementId: string;
@@ -93,8 +103,11 @@ export interface RepaymentInstallment {
   paymentReference: string | null;
   receiptNote: string | null;
   status: "upcoming" | "paid" | "overdue";
+  verificationStatus: RepaymentVerificationStatus;
   recordedBy: string | null;
   recordedAt: string | null;
+  acknowledgedBy: string | null;
+  acknowledgedAt: string | null;
 }
 
 export interface AgreementVersion {
@@ -108,10 +121,14 @@ export interface AgreementVersion {
   repaymentFrequency: RepaymentFrequency;
   installmentAmountInr: number;
   totalRepayableInr: number;
+  lawfulChargesNote: string;
+  paymentArrangement: string;
   lateFeeTerms: string;
+  defaultProvisions: string;
   borrowerObligations: string;
   lenderOrSponsorObligations: string;
   otherMaterialTerms: string;
+  calculationAssumptions: string;
   lenderOrSponsorAcceptedAt: string | null;
   borrowerAcceptedAt: string | null;
   createdAt: string;
@@ -123,11 +140,15 @@ export interface PrivateAgreement {
   agreementType: AgreementType;
   lenderOrSponsorId: string;
   lenderOrSponsorName: string;
+  lenderOrSponsorContact: string;
   borrowerId: string;
   borrowerName: string;
+  borrowerContact: string;
   purchaseRequestId: string | null;
+  outsideAgreedConfirmed: boolean;
   status: AgreementStatus;
   currentVersion: AgreementVersion;
+  versionHistory: AgreementVersion[];
   repayments: RepaymentInstallment[];
   provenance: DataProvenance;
   createdAt: string;
@@ -140,6 +161,10 @@ export interface DisputeRecord {
   raisedByName: string;
   category: string;
   description: string;
+  evidenceNote: string;
+  counterpartyResponse: string | null;
+  respondedByName: string | null;
+  respondedAt: string | null;
   status: "open" | "under_review" | "resolved";
   createdAt: string;
 }
@@ -151,5 +176,24 @@ export interface AuditLogEntry {
   entityId: string;
   action: string;
   summary: string;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  type:
+    | "agreement_invite"
+    | "agreement_accepted"
+    | "agreement_version_changed"
+    | "repayment_recorded"
+    | "repayment_acknowledged"
+    | "dispute_update"
+    | "purchase_request"
+    | "reminder";
+  title: string;
+  body: string;
+  linkHref: string;
+  read: boolean;
   createdAt: string;
 }

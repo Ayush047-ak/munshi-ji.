@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import type { AppNotification } from "@/types/munshi";
 import { createInitialDemoDatabase, type MunshiDatabase } from "./demoSeed";
 
 const RUNTIME_DIR = process.env.VERCEL
@@ -21,7 +22,16 @@ function ensureDbFile(): void {
 export function readDatabase(): MunshiDatabase {
   ensureDbFile();
   const raw = fs.readFileSync(DB_FILE, "utf-8");
-  return JSON.parse(raw) as MunshiDatabase;
+  const parsed = JSON.parse(raw) as Partial<MunshiDatabase>;
+
+  // Ensure smooth upgrade if an older runtime JSON exists on disk
+  if (!parsed.notifications || !parsed.privateAgreements?.[0]?.versionHistory) {
+    const fresh = createInitialDemoDatabase();
+    writeDatabase(fresh);
+    return fresh;
+  }
+
+  return parsed as MunshiDatabase;
 }
 
 export function writeDatabase(db: MunshiDatabase): void {
@@ -43,4 +53,58 @@ export function getValidPersonaId(
     return requestedId;
   }
   return db.personas[0]?.id ?? "raju";
+}
+
+export function ensureUserRecords(db: MunshiDatabase, userId: string): void {
+  const now = new Date().toISOString();
+  if (!db.creditProfiles[userId]) {
+    db.creditProfiles[userId] = {
+      id: `cp-${userId}`,
+      userId,
+      sourceType: "user_entered",
+      officialScore: null,
+      utilisationPct: null,
+      activeAccountsCount: 0,
+      onTimePaymentStatus: "No formal credit file yet",
+      outstandingDuesInr: 0,
+      accounts: [],
+      discrepancies: [],
+      updatedAt: now,
+    };
+  }
+  if (!db.creditStartProgress[userId]) {
+    db.creditStartProgress[userId] = {
+      completedStepIds: [],
+      updatedAt: now,
+    };
+  }
+  if (!db.cibilAnalysis[userId]) {
+    db.cibilAnalysis[userId] = {
+      consentGranted: false,
+      consentGrantedAt: null,
+      lastAnalyzedSource: null,
+      lastFileName: null,
+      findings: [],
+      discrepancies: [],
+      paymentReminderEnabled: false,
+    };
+  }
+  if (!db.kundaliSharing[userId]) {
+    db.kundaliSharing[userId] = {
+      shareOfficialSummary: false,
+      sharePrivateSummary: false,
+    };
+  }
+}
+
+export function pushNotification(
+  db: MunshiDatabase,
+  input: Omit<AppNotification, "id" | "read" | "createdAt">
+): void {
+  db.notifications.unshift({
+    ...input,
+    id: `notif-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    read: false,
+    createdAt: new Date().toISOString(),
+  });
 }

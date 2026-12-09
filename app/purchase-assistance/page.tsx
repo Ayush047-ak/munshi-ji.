@@ -10,14 +10,17 @@ import {
   XCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { PersonaSwitcherBar } from "@/components/ui/PersonaSwitcherBar";
-import { ProvenanceBadge } from "@/components/ui/ProvenanceBadge";
-import type { PurchaseRequest, UserPersona } from "@/types/munshi";
+import type {
+  PrivateAgreement,
+  PurchaseRequest,
+  UserPersona,
+} from "@/types/munshi";
 
 interface StateResponse {
   activePersona: UserPersona;
-  personas: UserPersona[];
+  knownContacts: UserPersona[];
   purchaseRequests: PurchaseRequest[];
+  privateAgreements: PrivateAgreement[];
 }
 
 export default function PurchaseAssistancePage() {
@@ -37,7 +40,9 @@ export default function PurchaseAssistancePage() {
     if (res.ok) {
       const data = (await res.json()) as StateResponse;
       setState(data);
-      const other = data.personas.find((p) => p.id !== data.activePersona.id);
+      const other = data.knownContacts.find(
+        (p) => p.id !== data.activePersona.id
+      );
       if (other && (!sponsorId || sponsorId === data.activePersona.id)) {
         setSponsorId(other.id);
       }
@@ -47,24 +52,6 @@ export default function PurchaseAssistancePage() {
   useEffect(() => {
     void fetchState();
   }, [fetchState]);
-
-  const handlePersonaSwitch = async (personaId: string) => {
-    setMessage(null);
-    setError(null);
-    await fetch("/api/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ personaId }),
-    });
-    await fetchState();
-  };
-
-  const handleReset = async () => {
-    setMessage(null);
-    setError(null);
-    await fetch("/api/state", { method: "DELETE" });
-    await fetchState();
-  };
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +89,7 @@ export default function PurchaseAssistancePage() {
       setMerchant("");
       setProposedNote("");
       setMessage(
-        "Purchase assistance request sent! Switch persona to the chosen sponsor to review and accept."
+        "Purchase assistance request submitted. Your designated sponsor can now review and accept or decline."
       );
       await fetchState();
     } catch (e) {
@@ -130,13 +117,13 @@ export default function PurchaseAssistancePage() {
 
       if (action === "accept") {
         setMessage(
-          "Request accepted! Next, confirm the simulated purchase after completing checkout with your own payment method."
+          "Request approved and sponsorship agreement prepared! Both parties must independently review and accept the agreement before recording the purchase."
         );
       } else if (action === "reject") {
         setMessage("Purchase request declined.");
       } else {
         setMessage(
-          "Simulated purchase confirmed! A reimbursement agreement has been created in Private Lending for dual acceptance."
+          "Independent purchase recorded. Repayment schedule tracking is now active."
         );
       }
       await fetchState();
@@ -150,29 +137,19 @@ export default function PurchaseAssistancePage() {
   return (
     <AppShell
       title="Purchase Assistance"
-      subtitle="Coordinate trusted purchase sponsorships (such as Raju's ₹50,000 laptop) with transparent reimbursement tracking."
+      subtitle="Document trusted purchase sponsorships and reimbursement schedules without ever sharing card credentials."
     >
-      {state && (
-        <PersonaSwitcherBar
-          personas={state.personas}
-          activePersonaId={state.activePersona.id}
-          onSwitch={handlePersonaSwitch}
-          onReset={handleReset}
-          busy={busy}
-        />
-      )}
-
       {/* Strict Card Security Compliance Notice */}
       <div className="mb-6 flex items-start gap-3 rounded-xl border border-[#D6C7A9] bg-[#F7F1E3] p-4 text-xs sm:text-sm text-[#1F2937]">
         <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#0F2C59]" />
         <div>
           <p className="font-semibold text-[#0F2C59]">
-            Zero Card Credential Storage &amp; Simulated Checkout
+            Sponsor Liability &amp; Zero Credential Rule
           </p>
           <p className="mt-1">
             Munshi Ji <strong>never</strong> collects card numbers, CVVs, PINs,
-            or OTPs, and never lets a purchaser impersonate a cardholder. The
-            sponsor independently authorises any purchase using their own
+            or OTPs and does not process or pool sponsor funds. If approved, the
+            sponsor independently makes the purchase using their own authorised
             payment method and remains responsible to their card issuer.
           </p>
         </div>
@@ -196,16 +173,14 @@ export default function PurchaseAssistancePage() {
             onSubmit={handleCreateRequest}
             className="rounded-xl border border-[#E4DCCB] bg-white p-5 space-y-4 lg:col-span-5"
           >
-            <div className="flex items-center justify-between border-b border-[#E4DCCB] pb-3">
+            <div className="border-b border-[#E4DCCB] pb-3">
               <h2 className="text-base font-semibold text-[#0F2C59]">
-                Create Purchase Request
+                Submit Purchase Assistance Request
               </h2>
-              <ProvenanceBadge provenance="user_entered" />
+              <p className="text-xs text-[#525D6D]">
+                Signed in as <strong>{state.activePersona.fullName}</strong>
+              </p>
             </div>
-
-            <p className="text-xs text-[#525D6D]">
-              Requesting as <strong>{state.activePersona.fullName}</strong>
-            </p>
 
             <div>
               <label className="block text-xs font-semibold text-[#0F2C59] mb-1">
@@ -216,11 +191,11 @@ export default function PurchaseAssistancePage() {
                 onChange={(e) => setSponsorId(e.target.value)}
                 className="w-full rounded-lg border border-[#E4DCCB] bg-white px-3 py-2 text-sm text-[#1F2937]"
               >
-                {state.personas
+                {state.knownContacts
                   .filter((p) => p.id !== state.activePersona.id)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.fullName} ({p.roleLabel})
+                      {p.fullName} ({p.email})
                     </option>
                   ))}
               </select>
@@ -228,14 +203,14 @@ export default function PurchaseAssistancePage() {
 
             <div>
               <label className="block text-xs font-semibold text-[#0F2C59] mb-1">
-                Product / Item Name
+                Item Name
               </label>
               <input
                 type="text"
                 required
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
-                placeholder="e.g., Study Laptop for Coding"
+                placeholder="e.g., Study Laptop (16GB RAM)"
                 className="w-full rounded-lg border border-[#E4DCCB] px-3 py-2 text-sm"
               />
             </div>
@@ -249,7 +224,7 @@ export default function PurchaseAssistancePage() {
                 required
                 value={merchant}
                 onChange={(e) => setMerchant(e.target.value)}
-                placeholder="e.g., Official Electronics Store"
+                placeholder="e.g., Authorized Electronics Store"
                 className="w-full rounded-lg border border-[#E4DCCB] px-3 py-2 text-sm"
               />
             </div>
@@ -287,13 +262,13 @@ export default function PurchaseAssistancePage() {
 
             <div>
               <label className="block text-xs font-semibold text-[#0F2C59] mb-1">
-                Proposed Reimbursement Note
+                Proposed Reimbursement Plan
               </label>
               <textarea
                 rows={3}
                 value={proposedNote}
                 onChange={(e) => setProposedNote(e.target.value)}
-                placeholder="Explain purpose and proposed monthly reimbursement date."
+                placeholder="Describe purpose and proposed monthly reimbursement schedule."
                 className="w-full rounded-lg border border-[#E4DCCB] px-3 py-2 text-xs"
               />
             </div>
@@ -310,14 +285,13 @@ export default function PurchaseAssistancePage() {
           {/* Right 7 cols: Active Requests & Sponsor Actions */}
           <div className="space-y-4 lg:col-span-7">
             <h2 className="text-base font-semibold text-[#0F2C59]">
-              Purchase Requests for {state.activePersona.fullName}
+              Purchase Assistance Requests ({state.activePersona.fullName})
             </h2>
 
             {state.purchaseRequests.length === 0 ? (
               <div className="rounded-xl border border-[#E4DCCB] bg-white p-8 text-center text-sm text-[#525D6D]">
-                No purchase assistance requests found for{" "}
-                <strong>{state.activePersona.fullName}</strong>. Create one on
-                the left or switch persona to Raju Sharma / Vikram Mehta.
+                No purchase assistance requests found for your account. Submit a
+                request on the left to coordinate with a trusted sponsor.
               </div>
             ) : (
               state.purchaseRequests.map((pr) => {
@@ -325,6 +299,11 @@ export default function PurchaseAssistancePage() {
                 const monthlyEstimate = Math.round(
                   pr.amountInr / pr.proposedTenureMonths
                 );
+                const linkedAgreement = state.privateAgreements.find(
+                  (a) => a.id === pr.agreementId
+                );
+                const agreementAcceptedByBoth =
+                  linkedAgreement && linkedAgreement.status === "active";
 
                 return (
                   <article
@@ -343,12 +322,15 @@ export default function PurchaseAssistancePage() {
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <ProvenanceBadge provenance={pr.provenance} />
-                        <span className="rounded-md border border-[#E4DCCB] bg-[#FAF6EE] px-2.5 py-0.5 text-xs font-semibold uppercase text-[#0F2C59]">
-                          {pr.status.replace("_", " ")}
-                        </span>
-                      </div>
+                      <span className="rounded-md border border-[#E4DCCB] bg-[#FAF6EE] px-2.5 py-0.5 text-xs font-semibold uppercase text-[#0F2C59]">
+                        {pr.status === "pending"
+                          ? "Planned Request"
+                          : pr.status === "accepted"
+                            ? "Sponsor Approved"
+                            : pr.status === "simulated_purchased"
+                              ? "Purchase Recorded"
+                              : pr.status}
+                      </span>
                     </div>
 
                     <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
@@ -361,7 +343,7 @@ export default function PurchaseAssistancePage() {
                       <div>
                         <dt className="text-[#525D6D]">Proposed Plan</dt>
                         <dd className="mt-0.5 font-semibold text-[#1F2937]">
-                          {pr.proposedTenureMonths} months (~₹
+                          {pr.proposedTenureMonths} mo (~₹
                           {monthlyEstimate.toLocaleString("en-IN")}/mo)
                         </dd>
                       </div>
@@ -381,7 +363,7 @@ export default function PurchaseAssistancePage() {
 
                     {pr.proposedNote && (
                       <p className="rounded-lg bg-[#FAF6EE] p-3 text-xs text-[#1F2937]">
-                        <strong>Note:</strong> {pr.proposedNote}
+                        <strong>Proposal:</strong> {pr.proposedNote}
                       </p>
                     )}
 
@@ -396,7 +378,7 @@ export default function PurchaseAssistancePage() {
                             className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E7A46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#176037]"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Accept Request</span>
+                            <span>Accept &amp; Prepare Agreement</span>
                           </button>
                           <button
                             type="button"
@@ -405,49 +387,61 @@ export default function PurchaseAssistancePage() {
                             className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-800 hover:bg-red-100"
                           >
                             <XCircle className="h-3.5 w-3.5" />
-                            <span>Reject</span>
+                            <span>Decline</span>
                           </button>
                         </div>
                       )}
 
                       {pr.status === "pending" && !isSponsor && (
                         <p className="text-xs text-[#525D6D]">
-                          Waiting for <strong>{pr.sponsorName}</strong> to
-                          review. Switch persona to {pr.sponsorName} above to
-                          approve.
+                          Awaiting review from{" "}
+                          <strong>{pr.sponsorName}</strong> via their separate
+                          account.
                         </p>
                       )}
 
-                      {pr.status === "accepted" && isSponsor && (
-                        <div className="flex flex-wrap items-center gap-3">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleSponsorAction(
-                                pr.id,
-                                "confirm_simulated_purchase"
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2C59] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A2042]"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>
-                              Confirm Simulated Purchase &amp; Generate
-                              Agreement
-                            </span>
-                          </button>
-                          <span className="text-[11px] text-[#525D6D]">
-                            (Simulated MVP step — no real card transaction)
-                          </span>
+                      {pr.status === "accepted" && pr.agreementId && (
+                        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs text-[#1F2937]">
+                            {agreementAcceptedByBoth ? (
+                              <span className="font-semibold text-[#1E7A46]">
+                                Both parties accepted the sponsorship agreement.
+                              </span>
+                            ) : (
+                              <span>
+                                Sponsorship agreement prepared—both parties must
+                                review and accept it independently.
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              href={`/private-lending?agreementId=${pr.agreementId}`}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F2C59] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2C59] hover:bg-[#F3EDE0]"
+                            >
+                              <span>Review / Accept Agreement</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </Link>
+
+                            {isSponsor && agreementAcceptedByBoth && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleSponsorAction(
+                                    pr.id,
+                                    "confirm_simulated_purchase"
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2C59] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2042]"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Record Independent Purchase</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      )}
-
-                      {pr.status === "accepted" && !isSponsor && (
-                        <p className="text-xs text-[#1E7A46] font-medium">
-                          Sponsor accepted! Waiting for {pr.sponsorName} to
-                          confirm the simulated purchase.
-                        </p>
                       )}
 
                       {pr.status === "simulated_purchased" && pr.agreementId && (
@@ -455,15 +449,15 @@ export default function PurchaseAssistancePage() {
                           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E7A46]">
                             <CheckCircle2 className="h-4 w-4" />
                             <span>
-                              Simulated purchase recorded. Reimbursement
-                              agreement created.
+                              Independent purchase recorded by{" "}
+                              {pr.sponsorName}. Reimbursement schedule active.
                             </span>
                           </span>
                           <Link
                             href={`/private-lending?agreementId=${pr.agreementId}`}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2C59] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0A2042]"
                           >
-                            <span>Review &amp; Accept Agreement</span>
+                            <span>Track Repayments</span>
                             <ArrowRight className="h-3.5 w-3.5" />
                           </Link>
                         </div>

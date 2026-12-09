@@ -4,14 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   Circle,
   ShieldAlert,
-  ArrowRight,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { PersonaSwitcherBar } from "@/components/ui/PersonaSwitcherBar";
-import { ProvenanceBadge } from "@/components/ui/ProvenanceBadge";
 import type { CreditProfile, UserPersona } from "@/types/munshi";
 
 interface LessonItem {
@@ -25,9 +23,9 @@ interface LessonItem {
 const LESSONS: LessonItem[] = [
   {
     id: "understand_score",
-    title: "1. What Credit History & Credit Scores Actually Are",
+    title: "1. No Credit History vs Low Credit Score",
     summary:
-      "A credit report records how reliably you repay formal loans and credit cards. Credit bureaus (such as TransUnion CIBIL) summarise this history into a 3-digit score (300–900) only after you have eligible reported credit activity.",
+      "A credit report records how reliably you repay formal loans and credit cards. Credit bureaus (such as TransUnion CIBIL) generate a 3-digit score (300–900) only after you have eligible reported credit activity.",
     keyTakeaway:
       "Having no credit history is NOT a bad score—it simply means a credit file does not exist yet.",
     checklistLabel:
@@ -39,7 +37,7 @@ const LESSONS: LessonItem[] = [
     summary:
       "Credit utilisation is the percentage of your available credit limit you use. If your card limit is ₹20,000 and your statement shows ₹14,000, your utilisation is 70%—which signals credit stress.",
     keyTakeaway:
-      "Keeping usage under 30% (ideally 10%–25%) shows disciplined borrowing.",
+      "Keeping usage under 30% (ideally 10%–25%) demonstrates disciplined borrowing.",
     checklistLabel:
       "I will keep credit utilisation below 30% of any future credit limit.",
   },
@@ -59,17 +57,17 @@ const LESSONS: LessonItem[] = [
     summary:
       "Borrowing money you do not need—or stacking multiple Buy-Now-Pay-Later (BNPL) EMIs—adds interest costs and increases the risk of missed payments.",
     keyTakeaway:
-      "Munshi Ji never recommends taking an unnecessary loan solely to build a score.",
+      "Munshi Ji never recommends taking an unnecessary loan solely to build a credit score.",
     checklistLabel:
       "I will avoid unnecessary loans or impulse BNPL stacking just to build credit history.",
   },
   {
     id: "secured_option_basics",
-    title: "5. Safe First-Credit Pathways (When Ready)",
+    title: "5. Responsible First-Credit Pathways (When Ready)",
     summary:
       "When you genuinely need a starter credit line, eligible FD-backed secured credit cards (issued against a fixed deposit you already own) carry lower approval barriers and controlled limits.",
     keyTakeaway:
-      "Compare fees, bank terms, and your own monthly cash flow before applying for any secured product.",
+      "Compare fees, bank terms, and your monthly cash flow before applying for any secured product.",
     checklistLabel:
       "I reviewed how eligible FD-backed secured credit products work when genuinely needed.",
   },
@@ -77,7 +75,6 @@ const LESSONS: LessonItem[] = [
 
 interface StateResponse {
   activePersona: UserPersona;
-  personas: UserPersona[];
   creditProfile: CreditProfile;
   creditStartProgress: { completedStepIds: string[]; updatedAt: string };
 }
@@ -107,20 +104,6 @@ export default function CreditStartPage() {
     void fetchState();
   }, [fetchState]);
 
-  const handlePersonaSwitch = async (personaId: string) => {
-    await fetch("/api/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ personaId }),
-    });
-    await fetchState();
-  };
-
-  const handleReset = async () => {
-    await fetch("/api/state", { method: "DELETE" });
-    await fetchState();
-  };
-
   const toggleStep = async (stepId: string, currentlyDone: boolean) => {
     try {
       setSavingId(stepId);
@@ -149,17 +132,8 @@ export default function CreditStartPage() {
   return (
     <AppShell
       title="CreditStart — No Credit History"
-      subtitle="A beginner-friendly learning journey to build responsible credit habits without taking unnecessary debt."
+      subtitle="Understand credit fundamentals, repayment discipline, and responsible starter options without taking unnecessary debt."
     >
-      {state && (
-        <PersonaSwitcherBar
-          personas={state.personas}
-          activePersonaId={state.activePersona.id}
-          onSwitch={handlePersonaSwitch}
-          onReset={handleReset}
-        />
-      )}
-
       {error && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">
           <AlertCircle className="h-4 w-4 shrink-0" />
@@ -183,22 +157,22 @@ export default function CreditStartPage() {
                 />
                 <div className="text-sm text-[#1F2937]">
                   <p className="font-semibold text-[#0F2C59]">
-                    Important Safeguard for First-Time Users
+                    No Credit File? No Invented Score.
                   </p>
                   <p className="mt-1">
                     {state.creditProfile.officialScore === null ? (
                       <>
-                        <strong>{state.activePersona.fullName}</strong>{" "}
-                        currently has <strong>no official bureau file</strong>.
-                        Munshi Ji strictly never invents a fake CIBIL score for
-                        users without credit history, and never recommends
-                        unnecessary loans just to create a file.
+                        <strong>{state.activePersona.fullName}</strong> does not
+                        have an official credit bureau file yet. Munshi Ji never
+                        invents a CIBIL score for users without credit history
+                        and never recommends taking unnecessary loans just to
+                        create one.
                       </>
                     ) : (
                       <>
-                        Even with an existing demo score (
+                        Even with an existing credit score (
                         <strong>{state.creditProfile.officialScore}</strong>),
-                        revisiting these core habits keeps future credit usage
+                        reviewing these five core habits helps keep borrowing
                         disciplined.
                       </>
                     )}
@@ -236,14 +210,11 @@ export default function CreditStartPage() {
           {/* Right 4 cols: Interactive Checklist */}
           <aside className="space-y-4 lg:col-span-4">
             <div className="rounded-xl border border-[#E4DCCB] bg-white p-5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-[#0F2C59]">
-                  Personalised Readiness Checklist
-                </h2>
-                <ProvenanceBadge provenance="user_entered" />
-              </div>
+              <h2 className="text-base font-semibold text-[#0F2C59]">
+                Personalised Readiness Checklist
+              </h2>
               <p className="mt-1 text-xs text-[#525D6D]">
-                For {state.activePersona.fullName}
+                Saved for {state.activePersona.fullName}
               </p>
 
               <div className="mt-4">
@@ -288,12 +259,12 @@ export default function CreditStartPage() {
                 })}
               </div>
 
-              <div className="mt-5 border-t border-[#E4DCCB] pt-4">
+              <div className="mt-5 border-t border-[#E4DCCB] pt-4 space-y-2">
                 <Link
                   href="/kundali"
                   className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F2C59] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0A2042]"
                 >
-                  <span>View Progress in Credit Kundali</span>
+                  <span>View Next Steps in Credit Kundali</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </div>

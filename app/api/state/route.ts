@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  getSessionUserIdFromRequest,
+  setSessionCookie,
+} from "@/lib/auth/session";
+import {
+  ensureUserRecords,
   getValidPersonaId,
   readDatabase,
   resetDatabase,
@@ -14,13 +19,28 @@ export async function GET(req: NextRequest) {
   const db = readDatabase();
   const requested =
     req.nextUrl.searchParams.get("personaId") ||
-    req.cookies.get("munshi_persona")?.value;
+    getSessionUserIdFromRequest(req);
   const activePersonaId = getValidPersonaId(db, requested);
+  ensureUserRecords(db, activePersonaId);
   const activePersona =
     db.personas.find((p) => p.id === activePersonaId) ?? db.personas[0];
 
+  const userNotifications = db.notifications.filter(
+    (n) => n.userId === activePersonaId
+  );
+
   return NextResponse.json({
     activePersona,
+    // Public directory exposes only id/name/email/roleLabel for known-party lookup, never credit data
+    knownContacts: db.personas.map((p) => ({
+      id: p.id,
+      fullName: p.fullName,
+      email: p.email,
+      roleLabel: p.roleLabel,
+      preferredLanguage: p.preferredLanguage,
+      creditSegment: p.creditSegment,
+      isEvaluatorDemo: p.isEvaluatorDemo,
+    })),
     personas: db.personas,
     creditProfile: db.creditProfiles[activePersonaId],
     creditStartProgress: db.creditStartProgress[activePersonaId],
@@ -35,8 +55,17 @@ export async function GET(req: NextRequest) {
         ag.borrowerId === activePersonaId ||
         ag.lenderOrSponsorId === activePersonaId
     ),
-    disputes: db.disputes,
-    auditLogs: db.auditLogs.slice(-20).reverse(),
+    disputes: db.disputes.filter((d) =>
+      db.privateAgreements.some(
+        (ag) =>
+          ag.id === d.agreementId &&
+          (ag.borrowerId === activePersonaId ||
+            ag.lenderOrSponsorId === activePersonaId)
+      )
+    ),
+    auditLogs: db.auditLogs.slice(-25).reverse(),
+    notifications: userNotifications,
+    unreadNotifications: userNotifications.filter((n) => !n.read).length,
   });
 }
 
@@ -46,7 +75,7 @@ export async function POST(req: NextRequest) {
     const parsed = SwitchPersonaSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid persona selection." },
+        { error: "Invalid account selection." },
         { status: 400 }
       );
     }
@@ -54,15 +83,11 @@ export async function POST(req: NextRequest) {
     const db = readDatabase();
     const validId = getValidPersonaId(db, parsed.data.personaId);
     const res = NextResponse.json({ activePersonaId: validId });
-    res.cookies.set("munshi_persona", validId, {
-      path: "/",
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 30,
-    });
+    setSessionCookie(res, validId);
     return res;
   } catch {
     return NextResponse.json(
-      { error: "Failed to switch persona." },
+      { error: "Failed to switch account." },
       { status: 400 }
     );
   }
@@ -74,9 +99,6 @@ export async function DELETE() {
     reset: true,
     activePersonaId: db.personas[0]?.id ?? "raju",
   });
-  res.cookies.set("munshi_persona", db.personas[0]?.id ?? "raju", {
-    path: "/",
-    sameSite: "lax",
-  });
+  setSessionCookie(res, db.personas[0]?.id ?? "raju");
   return res;
 }

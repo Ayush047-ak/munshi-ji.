@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { getSessionUserIdFromRequest } from "@/lib/auth/session";
 import {
+  ensureUserRecords,
   getValidPersonaId,
   readDatabase,
   writeDatabase,
@@ -23,10 +25,8 @@ export async function POST(req: NextRequest) {
     }
 
     const db = readDatabase();
-    const personaId = getValidPersonaId(
-      db,
-      req.cookies.get("munshi_persona")?.value
-    );
+    const personaId = getValidPersonaId(db, getSessionUserIdFromRequest(req));
+    ensureUserRecords(db, personaId);
     db.kundaliSharing[personaId] = parsed.data;
     writeDatabase(db);
 

@@ -2,18 +2,20 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
+  Bell,
   BookOpen,
-  FileSpreadsheet,
   Handshake,
   LayoutDashboard,
   Menu,
   ShoppingBag,
   TrendingUp,
+  UserCircle2,
   X,
 } from "lucide-react";
-import { MunshiJiBrand } from "@/components/brand/MunshiJiBrand";
+import { MunshiJiBrand, MunshiJiTagline } from "@/components/brand/MunshiJiBrand";
+import type { AppNotification, UserPersona } from "@/types/munshi";
 
 const NAV_ITEMS = [
   { href: "/kundali", label: "Credit Kundali", icon: LayoutDashboard },
@@ -24,7 +26,7 @@ const NAV_ITEMS = [
     label: "Purchase Assistance",
     icon: ShoppingBag,
   },
-  { href: "/private-lending", label: "Private Lending", icon: Handshake },
+  { href: "/private-lending", label: "Agreement Tracker", icon: Handshake },
 ];
 
 export function AppShell({
@@ -38,6 +40,40 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [activeUser, setActiveUser] = useState<UserPersona | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadHeaderState = useCallback(async () => {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setActiveUser(data.activePersona ?? null);
+      setNotifications(data.notifications ?? []);
+      setUnreadCount(data.unreadNotifications ?? 0);
+    } catch {
+      // Ignore silent header poll error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHeaderState();
+  }, [loadHeaderState, pathname]);
+
+  const markAllRead = async () => {
+    const res = await fetch("/api/notifications", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markAll: true }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setNotifications(data.notifications ?? []);
+      setUnreadCount(data.unreadCount ?? 0);
+    }
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF6EE] text-[#1F2937]">
@@ -69,13 +105,73 @@ export function AppShell({
             })}
           </nav>
 
-          <div className="flex items-center gap-2">
-            <Link
-              href="/kundali"
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[#1E7A46] bg-[#EAF5EE] px-3 py-1.5 text-xs font-semibold text-[#1E7A46] hover:bg-[#dcf0e3] transition-colors"
+          <div className="relative flex items-center gap-2">
+            {/* Notifications Bell */}
+            <button
+              type="button"
+              onClick={() => setNotifOpen((prev) => !prev)}
+              aria-label="Notifications"
+              className="relative inline-flex items-center justify-center rounded-lg border border-[#E4DCCB] bg-white p-2 text-[#0F2C59] hover:bg-[#F3EDE0]"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Demo Prototype</span>
+              <Bell className="h-4 w-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#1E7A46] px-1 text-[10px] font-bold text-white">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="absolute right-0 top-12 z-40 w-80 max-w-[90vw] rounded-xl border border-[#E4DCCB] bg-white p-3 shadow-lg">
+                <div className="flex items-center justify-between border-b border-[#E4DCCB] pb-2">
+                  <span className="text-xs font-bold text-[#0F2C59]">
+                    Notifications ({unreadCount} unread)
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={markAllRead}
+                      className="text-[11px] font-semibold text-[#1E7A46] hover:underline"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                  {notifications.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-[#525D6D]">
+                      No notifications right now.
+                    </p>
+                  ) : (
+                    notifications.slice(0, 8).map((n) => (
+                      <Link
+                        key={n.id}
+                        href={n.linkHref}
+                        onClick={() => setNotifOpen(false)}
+                        className={`block rounded-lg border p-2.5 text-xs transition-colors ${
+                          n.read
+                            ? "border-[#E4DCCB] bg-[#FAF6EE]/60 text-[#525D6D]"
+                            : "border-[#B8D4C2] bg-[#EAF5EE]/60 text-[#1F2937]"
+                        }`}
+                      >
+                        <p className="font-semibold text-[#0F2C59]">
+                          {n.title}
+                        </p>
+                        <p className="mt-0.5">{n.body}</p>
+                      </Link>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Account Link */}
+            <Link
+              href="/account"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[#E4DCCB] bg-[#FAF6EE] px-3 py-1.5 text-xs font-semibold text-[#0F2C59] hover:bg-[#F3EDE0]"
+            >
+              <UserCircle2 className="h-4 w-4 text-[#1E7A46]" />
+              <span>{activeUser ? activeUser.fullName : "Account"}</span>
             </Link>
 
             <button
@@ -118,6 +214,16 @@ export function AppShell({
                   </Link>
                 );
               })}
+              <Link
+                href="/account"
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-[#0F2C59] hover:bg-[#F3EDE0]"
+              >
+                <UserCircle2 className="h-4 w-4 text-[#1E7A46]" />
+                <span>
+                  Account ({activeUser ? activeUser.fullName : "Sign In"})
+                </span>
+              </Link>
             </div>
           </nav>
         )}
@@ -138,17 +244,22 @@ export function AppShell({
       </main>
 
       <footer className="border-t border-[#E4DCCB] bg-white py-5 text-xs text-[#525D6D]">
-        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-          <p>
-            <strong className="text-[#0F2C59]">Munshi Ji</strong> — Hackathon
-            Prototype. Educational guidance and private record-keeping only. Not
-            an RBI-licensed NBFC-P2P, lender, or credit bureau.
-          </p>
-          <p className="text-[#111111]">
-            मुहिम आपकी{" "}
-            <span className="font-semibold text-[#1E7A46]">credit life</span>{" "}
-            आसान बनाने के लिए।
-          </p>
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/about" className="font-medium text-[#0F2C59] hover:underline">
+              About Munshi Ji
+            </Link>
+            <Link href="/terms" className="font-medium text-[#0F2C59] hover:underline">
+              Terms &amp; Conditions
+            </Link>
+            <Link href="/privacy" className="font-medium text-[#0F2C59] hover:underline">
+              Privacy Policy
+            </Link>
+            <Link href="/evaluator" className="text-[#525D6D] hover:text-[#0F2C59] hover:underline">
+              Evaluator Guide
+            </Link>
+          </div>
+          <MunshiJiTagline size="sm" />
         </div>
       </footer>
     </div>
