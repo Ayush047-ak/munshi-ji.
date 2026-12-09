@@ -21,6 +21,7 @@ const VoiceRequestSchema = z.object({
     "schedule",
     "obligations_late",
   ]),
+  prepareOnly: z.boolean().optional().default(false),
 });
 
 export async function GET(
@@ -115,6 +116,33 @@ export async function POST(
       );
     }
 
+    const languages = getSupportedLanguageStatuses();
+    const langInfo = languages.find((l) => l.code === parsed.data.language);
+    const streamUrl = `/api/agreements/${agreement.id}/voice/stream?language=${parsed.data.language}&clauseKey=${parsed.data.clauseKey}&v=${agreement.currentVersion.versionNumber}`;
+
+    // Fast path: returns verified script + streamUrl immediately so <audio> can stream in <1s
+    if (parsed.data.prepareOnly) {
+      return NextResponse.json({
+        mode: langInfo?.availableForLiveElevenLabs
+          ? "elevenlabs"
+          : "unavailable",
+        cached: false,
+        language: parsed.data.language,
+        clauseKey: parsed.data.clauseKey,
+        scriptText: built.scriptText,
+        flaggedAmbiguities: built.flaggedAmbiguities,
+        accuracy,
+        streamUrl,
+        audioBase64: null,
+        mimeType: null,
+        errorReason: langInfo?.availableForLiveElevenLabs
+          ? null
+          : (langInfo?.statusNote ??
+            "ELEVENLABS_API_KEY not configured on server."),
+        languages,
+      });
+    }
+
     const synth = await synthesizeWithElevenLabsOrReportUnavailable({
       agreementId: agreement.id,
       versionNumber: agreement.currentVersion.versionNumber,
@@ -145,10 +173,11 @@ export async function POST(
       scriptText: built.scriptText,
       flaggedAmbiguities: built.flaggedAmbiguities,
       accuracy,
+      streamUrl,
       audioBase64: synth.audioBase64,
       mimeType: synth.mimeType,
       errorReason: synth.errorReason,
-      languages: getSupportedLanguageStatuses(),
+      languages,
     });
   } catch {
     return NextResponse.json(

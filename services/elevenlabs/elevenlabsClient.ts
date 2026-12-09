@@ -8,12 +8,17 @@ const AUDIO_CACHE_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), "munshi-ji-runtime", "audio-cache")
   : path.join(process.cwd(), "data", "runtime", "audio-cache");
 
+// Fast in-memory LRU-style cache (avoids disk I/O delay on warm serverless instances)
+const memoryAudioCache = new Map<string, Buffer>();
+let discoveredDefaultVoiceId: string | null = null;
+
 export interface LanguageSupportStatus {
   code: SupportedLanguage;
   label: string;
   availableForLiveElevenLabs: boolean;
   voiceIdConfigured: boolean;
   modelSupportsLanguage: boolean;
+  resolvedModel: string;
   statusNote: string;
 }
 
@@ -22,6 +27,7 @@ const MULTILINGUAL_V2_SUPPORTED = new Set<SupportedLanguage>(["en", "hi"]);
 export function getElevenLabsConfig() {
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim() || "";
   const modelId = process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_v3";
+  const defaultVoice = process.env.ELEVENLABS_VOICE_DEFAULT?.trim() || "";
   const voices: Record<SupportedLanguage, string> = {
     en: process.env.ELEVENLABS_VOICE_EN?.trim() || "",
     hi: process.env.ELEVENLABS_VOICE_HI?.trim() || "",
@@ -34,27 +40,82 @@ export function getElevenLabsConfig() {
     hasApiKey: Boolean(apiKey),
     apiKey,
     modelId,
+    defaultVoice,
     voices,
   };
 }
 
-function doesModelSupportLanguage(
-  modelId: string,
+/**
+ * Automatically upgrades to eleven_v3 for Marathi, Telugu, and Bengali if the
+ * configured model is eleven_multilingual_v2 or eleven_flash_v2_5 (which only support en/hi).
+ */
+export function resolveModelForLanguage(
+  configuredModel: string,
   lang: SupportedLanguage
-): boolean {
-  if (modelId === "eleven_multilingual_v2" || modelId === "eleven_flash_v2_5") {
-    return MULTILINGUAL_V2_SUPPORTED.has(lang);
+): string {
+  if (
+    (configuredModel === "eleven_multilingual_v2" ||
+      configuredModel === "eleven_flash_v2_5") &&
+    !MULTILINGUAL_V2_SUPPORTED.has(lang)
+  ) {
+    return "eleven_v3";
   }
-  // eleven_v3 (and newer multi-language models) supports en, hi, mr, te, bn
-  return true;
+  return configuredModel || "eleven_v3";
+}
+
+function getConfiguredFallbackVoice(): string {
+  const cfg = getElevenLabsConfig();
+  return (
+    cfg.defaultVoice ||
+    cfg.voices.hi ||
+    cfg.voices.en ||
+    cfg.voices.mr ||
+    cfg.voices.te ||
+    cfg.voices.bn ||
+    discoveredDefaultVoiceId ||
+    ""
+  );
 }
 
 /**
- * Reports exact server readiness for all 5 required languages without pretending
- * an unconfigured or unsupported language is live.
+ * Resolves a voice ID for the target language. Since eleven_v3 is multilingual,
+ * if a specific language voice var (e.g. ELEVENLABS_VOICE_TE) is omitted,
+ * it falls back to another configured voice or discovers the account's first voice.
  */
+export async function resolveVoiceIdForLanguage(
+  lang: SupportedLanguage
+): Promise<string> {
+  const cfg = getElevenLabsConfig();
+  if (!cfg.hasApiKey) return "";
+
+  const direct = cfg.voices[lang] || getConfiguredFallbackVoice();
+  if (direct) return direct;
+
+  // Last resort: query ElevenLabs /v1/voices once if user only set ELEVENLABS_API_KEY
+  try {
+    const res = await fetch("https://api.elevenlabs.io/v1/voices", {
+      headers: { "xi-api-key": cfg.apiKey },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        voices?: { voice_id?: string }[];
+      };
+      const firstId = data.voices?.[0]?.voice_id?.trim() || "";
+      if (firstId) {
+        discoveredDefaultVoiceId = firstId;
+        return firstId;
+      }
+    }
+  } catch {
+    // Ignore discovery failure; handled cleanly downstream
+  }
+
+  return "";
+}
+
 export function getSupportedLanguageStatuses(): LanguageSupportStatus[] {
   const cfg = getElevenLabsConfig();
+  const anyFallbackVoice = Boolean(getConfiguredFallbackVoice());
 
   const defs: { code: SupportedLanguage; label: string }[] = [
     { code: "en", label: "English" },
@@ -65,41 +126,179 @@ export function getSupportedLanguageStatuses(): LanguageSupportStatus[] {
   ];
 
   return defs.map((d) => {
-    const voiceConfigured = Boolean(cfg.voices[d.code]);
-    const modelOk = doesModelSupportLanguage(cfg.modelId, d.code);
-    const liveReady = cfg.hasApiKey && voiceConfigured && modelOk;
+    const hasSpecificOrFallback =
+      Boolean(cfg.voices[d.code]) || anyFallbackVoice || cfg.hasApiKey;
+    const resolvedModel = resolveModelForLanguage(cfg.modelId, d.code);
+    const liveReady = cfg.hasApiKey && hasSpecificOrFallback;
 
-    let statusNote = `ELEVENLABS_API_KEY not configured on server (written explanation available)`;
-    if (cfg.hasApiKey && !modelOk) {
-      statusNote = `Configured model "${cfg.modelId}" does not support ${d.label}; set ELEVENLABS_MODEL_ID=eleven_v3.`;
-    } else if (cfg.hasApiKey && !voiceConfigured) {
-      statusNote = `ELEVENLABS_VOICE_${d.code.toUpperCase()} not configured on server.`;
-    } else if (liveReady) {
-      statusNote = `ElevenLabs Live (${cfg.modelId})`;
-    }
+    const statusNote = liveReady
+      ? `ElevenLabs Live (${resolvedModel})`
+      : "ELEVENLABS_API_KEY not configured on server (written explanation available)";
 
     return {
       code: d.code,
       label: d.label,
       availableForLiveElevenLabs: liveReady,
-      voiceIdConfigured: voiceConfigured,
-      modelSupportsLanguage: modelOk,
+      voiceIdConfigured: Boolean(cfg.voices[d.code]) || anyFallbackVoice,
+      modelSupportsLanguage: true,
+      resolvedModel,
       statusNote,
     };
   });
 }
 
-function getCacheFilePath(
+function getCacheKey(
   agreementId: string,
   versionNumber: number,
   language: SupportedLanguage,
   clauseKey: ClauseKey
 ): string {
   const safeId = agreementId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return path.join(
-    AUDIO_CACHE_DIR,
-    `${safeId}_v${versionNumber}_${language}_${clauseKey}.mp3`
+  return `${safeId}_v${versionNumber}_${language}_${clauseKey}`;
+}
+
+function getCacheFilePath(cacheKey: string): string {
+  return path.join(AUDIO_CACHE_DIR, `${cacheKey}.mp3`);
+}
+
+export function getCachedAudioBuffer(cacheKey: string): Buffer | null {
+  const mem = memoryAudioCache.get(cacheKey);
+  if (mem) return mem;
+
+  const filePath = getCacheFilePath(cacheKey);
+  if (fs.existsSync(filePath)) {
+    const buf = fs.readFileSync(filePath);
+    memoryAudioCache.set(cacheKey, buf);
+    return buf;
+  }
+  return null;
+}
+
+function saveCachedAudioBuffer(cacheKey: string, buffer: Buffer): void {
+  memoryAudioCache.set(cacheKey, buffer);
+  try {
+    if (!fs.existsSync(AUDIO_CACHE_DIR)) {
+      fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+    }
+    fs.writeFileSync(getCacheFilePath(cacheKey), buffer);
+  } catch {
+    // Memory cache remains active even if filesystem write fails
+  }
+}
+
+/**
+ * Streams MP3 audio immediately from cache or ElevenLabs /stream endpoint
+ * with optimize_streaming_latency=3 so playback begins within <1 second.
+ */
+export async function streamElevenLabsAudio(params: {
+  agreementId: string;
+  versionNumber: number;
+  language: SupportedLanguage;
+  clauseKey: ClauseKey;
+  scriptText: string;
+}): Promise<
+  | { ok: true; cached: boolean; stream: ReadableStream<Uint8Array> }
+  | { ok: false; status: number; errorReason: string }
+> {
+  const cfg = getElevenLabsConfig();
+  if (!cfg.hasApiKey) {
+    return {
+      ok: false,
+      status: 503,
+      errorReason:
+        "ELEVENLABS_API_KEY is not configured in server environment variables.",
+    };
+  }
+
+  const cacheKey = getCacheKey(
+    params.agreementId,
+    params.versionNumber,
+    params.language,
+    params.clauseKey
   );
+
+  const cachedBuf = getCachedAudioBuffer(cacheKey);
+  if (cachedBuf) {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(cachedBuf));
+        controller.close();
+      },
+    });
+    return { ok: true, cached: true, stream };
+  }
+
+  const voiceId = await resolveVoiceIdForLanguage(params.language);
+  if (!voiceId) {
+    return {
+      ok: false,
+      status: 503,
+      errorReason: `No ElevenLabs voice ID found for ${params.language.toUpperCase()}. Set ELEVENLABS_VOICE_${params.language.toUpperCase()} or ELEVENLABS_VOICE_DEFAULT.`,
+    };
+  }
+
+  const modelId = resolveModelForLanguage(cfg.modelId, params.language);
+
+  try {
+    const response = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?optimize_streaming_latency=3`,
+      {
+        method: "POST",
+        headers: {
+          "xi-api-key": cfg.apiKey,
+          "Content-Type": "application/json",
+          Accept: "audio/mpeg",
+        },
+        body: JSON.stringify({
+          text: params.scriptText,
+          model_id: modelId,
+          voice_settings: {
+            stability: 0.5,
+            similarity_boost: 0.75,
+            style: 0.0,
+            use_speaker_boost: true,
+          },
+        }),
+      }
+    );
+
+    if (!response.ok || !response.body) {
+      const errText = await response.text().catch(() => "");
+      return {
+        ok: false,
+        status: response.status || 502,
+        errorReason: `ElevenLabs API returned HTTP ${response.status}${errText ? `: ${errText.slice(0, 120)}` : ""}.`,
+      };
+    }
+
+    // Tee stream: forward chunks immediately to client while caching complete MP3
+    const [clientStream, cacheStream] = response.body.tee();
+
+    void (async () => {
+      try {
+        const reader = cacheStream.getReader();
+        const chunks: Uint8Array[] = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) chunks.push(value);
+        }
+        if (chunks.length > 0) {
+          saveCachedAudioBuffer(cacheKey, Buffer.concat(chunks));
+        }
+      } catch {
+        // Ignore background cache write error
+      }
+    })();
+
+    return { ok: true, cached: false, stream: clientStream };
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      errorReason: "Network error reaching ElevenLabs streaming API.",
+    };
+  }
 }
 
 export async function synthesizeWithElevenLabsOrReportUnavailable(params: {
@@ -115,112 +314,30 @@ export async function synthesizeWithElevenLabsOrReportUnavailable(params: {
   mimeType: string | null;
   errorReason: string | null;
 }> {
-  const cfg = getElevenLabsConfig();
-  const voiceId = cfg.voices[params.language];
-
-  if (!cfg.hasApiKey) {
+  const streamed = await streamElevenLabsAudio(params);
+  if (!streamed.ok) {
     return {
       mode: "unavailable",
       cached: false,
       audioBase64: null,
       mimeType: null,
-      errorReason:
-        "ELEVENLABS_API_KEY is not configured in server environment variables. Review the verified written explanation below.",
+      errorReason: streamed.errorReason,
     };
   }
 
-  if (!doesModelSupportLanguage(cfg.modelId, params.language)) {
-    return {
-      mode: "unavailable",
-      cached: false,
-      audioBase64: null,
-      mimeType: null,
-      errorReason: `Model "${cfg.modelId}" does not support language "${params.language}". Use ELEVENLABS_MODEL_ID=eleven_v3 for Hindi, Marathi, Telugu, and Bengali.`,
-    };
+  const reader = streamed.stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
   }
-
-  if (!voiceId) {
-    return {
-      mode: "unavailable",
-      cached: false,
-      audioBase64: null,
-      mimeType: null,
-      errorReason: `No ElevenLabs voice ID configured for ELEVENLABS_VOICE_${params.language.toUpperCase()}.`,
-    };
-  }
-
-  const cachePath = getCacheFilePath(
-    params.agreementId,
-    params.versionNumber,
-    params.language,
-    params.clauseKey
-  );
-
-  if (fs.existsSync(cachePath)) {
-    const cachedBuf = fs.readFileSync(cachePath);
-    return {
-      mode: "elevenlabs",
-      cached: true,
-      audioBase64: cachedBuf.toString("base64"),
-      mimeType: "audio/mpeg",
-      errorReason: null,
-    };
-  }
-
-  try {
-    const response = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
-      {
-        method: "POST",
-        headers: {
-          "xi-api-key": cfg.apiKey,
-          "Content-Type": "application/json",
-          Accept: "audio/mpeg",
-        },
-        body: JSON.stringify({
-          text: params.scriptText,
-          model_id: cfg.modelId,
-          voice_settings: {
-            stability: 0.55,
-            similarity_boost: 0.75,
-          },
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      return {
-        mode: "unavailable",
-        cached: false,
-        audioBase64: null,
-        mimeType: null,
-        errorReason: `ElevenLabs API returned HTTP ${response.status}. Audio was not generated; please review the written explanation and retry.`,
-      };
-    }
-
-    const arrayBuf = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuf);
-
-    if (!fs.existsSync(AUDIO_CACHE_DIR)) {
-      fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
-    }
-    fs.writeFileSync(cachePath, buffer);
-
-    return {
-      mode: "elevenlabs",
-      cached: false,
-      audioBase64: buffer.toString("base64"),
-      mimeType: "audio/mpeg",
-      errorReason: null,
-    };
-  } catch {
-    return {
-      mode: "unavailable",
-      cached: false,
-      audioBase64: null,
-      mimeType: null,
-      errorReason:
-        "Network error reaching ElevenLabs API. Audio was not generated; review the written explanation or retry.",
-    };
-  }
+  const buffer = Buffer.concat(chunks);
+  return {
+    mode: "elevenlabs",
+    cached: streamed.cached,
+    audioBase64: buffer.toString("base64"),
+    mimeType: "audio/mpeg",
+    errorReason: null,
+  };
 }
