@@ -60,6 +60,13 @@ export function AppShell({
 
   useEffect(() => {
     void loadHeaderState();
+    const onSessionUpdate = () => {
+      void loadHeaderState();
+    };
+    window.addEventListener("munshi-session-updated", onSessionUpdate);
+    return () => {
+      window.removeEventListener("munshi-session-updated", onSessionUpdate);
+    };
   }, [loadHeaderState, pathname]);
 
   const markAllRead = async () => {

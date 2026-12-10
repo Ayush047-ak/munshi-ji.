@@ -39,6 +39,7 @@ export default function EvaluatorPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ personaId }),
     });
+    window.dispatchEvent(new Event("munshi-session-updated"));
     await loadState();
     setStatusMsg(`Switched evaluator session to ${label}.`);
     setBusy(false);
@@ -48,6 +49,7 @@ export default function EvaluatorPage() {
     setBusy(true);
     setStatusMsg(null);
     await fetch("/api/state", { method: "DELETE" });
+    window.dispatchEvent(new Event("munshi-session-updated"));
     await loadState();
     setStatusMsg("Evaluator dataset reset to initial clean state.");
     setBusy(false);

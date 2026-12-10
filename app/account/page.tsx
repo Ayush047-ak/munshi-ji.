@@ -55,6 +55,7 @@ export default function AccountPage() {
       setMessage(
         `Account created and signed in as ${data.user.fullName}. Your session cookie is active.`
       );
+      window.dispatchEvent(new Event("munshi-session-updated"));
       await loadAccount();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Registration failed.");
@@ -81,6 +82,7 @@ export default function AccountPage() {
       if (!res.ok) throw new Error(data.error || "Sign-in failed.");
       setLoginIdentifier("");
       setMessage(`Signed in as ${data.user.fullName}.`);
+      window.dispatchEvent(new Event("munshi-session-updated"));
       await loadAccount();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sign-in failed.");
@@ -97,6 +99,7 @@ export default function AccountPage() {
       body: JSON.stringify({ action: "logout" }),
     });
     setMessage("Signed out of current session.");
+    window.dispatchEvent(new Event("munshi-session-updated"));
     await loadAccount();
     setBusy(false);
   };

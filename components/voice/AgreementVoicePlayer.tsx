@@ -155,10 +155,12 @@ export function AgreementVoicePlayer({
     stopAllPlayback();
 
     let cancelled = false;
+    const prewarmAbort = new AbortController();
 
     fetch(`/api/agreements/${agreement.id}/voice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: prewarmAbort.signal,
       body: JSON.stringify({
         language,
         clauseKey,
@@ -171,11 +173,11 @@ export function AgreementVoicePlayer({
         if (data.languages) setLanguages(data.languages);
         setVoiceData(data);
 
-        // Background pre-warm MP3 stream into an instant Blob URL so click starts talking in <50ms
+        // Background pre-warm MP3 stream; server deduplicates in-flight calls if user clicks immediately
         if (data.mode === "elevenlabs" && data.streamUrl) {
           const url = data.streamUrl;
           if (!prewarmedBlobUrlsRef.current.has(url)) {
-            void fetch(url)
+            void fetch(url, { signal: prewarmAbort.signal })
               .then(async (r) => {
                 if (!r.ok) return;
                 const blob = await r.blob();
@@ -194,6 +196,7 @@ export function AgreementVoicePlayer({
 
     return () => {
       cancelled = true;
+      prewarmAbort.abort();
       stopAllPlayback();
     };
   }, [agreement.id, agreement.currentVersion.versionNumber, language, clauseKey]);
@@ -208,6 +211,9 @@ export function AgreementVoicePlayer({
     audio.preload = "auto";
     audioRef.current = audio;
 
+    audio.oncanplay = () => {
+      setLoading(false);
+    };
     audio.onplaying = () => {
       setLoading(false);
       setIsPlayingElevenLabs(true);
